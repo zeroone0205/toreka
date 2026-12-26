@@ -75,16 +75,16 @@ function webSettings(){
  return {source,legacy,zipIds};
 }
 function webOpen(settings,genre){
- const sheet=SpreadsheetApp.openById(settings.legacy).getSheetByName('設定_'+genre);
- if(!sheet)return false;const row=sheet.getRange('A1:B1').getValues()[0];return row[0]==='店頭営業中'&&row[1]===true;
+ const sheet='設定_'+genre;
+ const row=(Sheets.Spreadsheets.Values.get(settings.legacy,"'"+sheet+"'!A1:B1",{valueRenderOption:'UNFORMATTED_VALUE'}).values||[])[0]||[];
+ return row[0]==='店頭営業中'&&row[1]===true;
 }
 function webRead(settings,genre){
- const ss=SpreadsheetApp.openById(settings.source),cards=ss.getSheetByName('買取表カード一覧'),pages=ss.getSheetByName('買取表一覧'),places=ss.getSheetByName('配置編集');
- if(!cards||!pages||!places)throw new Error('参照先なし');
- const rows=cards.getLastRow(),placeRows=places.getLastRow();
- if(rows>20000||placeRows>30000)throw new Error('参照範囲上限');
- const raw={cards:cards.getRange(1,1,rows,35).getValues(),formulas:cards.getRange(1,1,rows,1).getFormulas(),pages:pages.getRange(1,1,pages.getLastRow(),5).getValues(),placements:places.getRange(1,1,placeRows,22).getValues()};
- return webCatalog(raw,genre,settings.zipIds,webHash);
+ const rawValues=Sheets.Spreadsheets.Values.batchGet(settings.source,{ranges:["'買取表カード一覧'!A:AI","'買取表一覧'!A:E","'配置編集'!A:V"],valueRenderOption:'UNFORMATTED_VALUE'}).valueRanges.map(x=>x.values||[]);
+ const formulas=Sheets.Spreadsheets.Values.get(settings.source,"'買取表カード一覧'!A:A",{valueRenderOption:'FORMULA'}).values||[];
+ const [cards,pages,placements]=rawValues;
+ if(!cards.length||!pages.length||!placements.length||cards.length>20000||placements.length>30000)throw new Error('参照範囲の確認');
+ return webCatalog({cards,formulas,pages,placements},genre,settings.zipIds,webHash);
 }
 function webResponse(v){return ContentService.createTextOutput(JSON.stringify(v)).setMimeType(ContentService.MimeType.JSON);}
 function doGet(e){
