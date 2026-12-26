@@ -33,7 +33,7 @@ function webImage(formula,slot,common,placement,approved){
 }
 function webCatalog(raw,genre,zipIds,hash){
  if(!WEB_GENRES.includes(genre))throw new Error('対象外');
- const c=webIndex(raw.cards[0],{genre:'ジャンル',kind:'区分',name:'カード名',model:'型番',adjusted:'調整価格（最優先）',standard:'標準価格',common:'共通画像URL',slot:'この枠画像URL',key:'商品キー',pid:'配置ID',page:'表番号',frame:'枠番号',qty:'Web買取枚数',qtyKey:'Web枚数商品キー（固定）'});
+ const c=webIndex(raw.cards[0],{genre:'ジャンル',kind:'区分',name:'カード名',model:'型番',adjusted:'調整価格（最優先）',standard:'標準価格',common:'共通画像URL',slot:'この枠画像URL',key:'商品キー',pid:'配置ID',page:'表番号',frame:'枠番号',rushId:'ラッシュのカードID',rushStatus:'ID照合状態',rushSpec:'ラッシュのカード名・仕様',qty:'Web買取枚数',qtyKey:'Web枚数商品キー（固定）'});
  const p=webIndex(raw.pages[0],{page:'買取表番号',kind:'区分',genre:'ジャンル',on:'掲載'});
  const t=webIndex(raw.placements[0],{key:'商品キー',pid:'配置ID',on:'画像を表示（入力）',image:'有効画像URL'});
  const enabled=new Map(raw.pages.slice(1).filter(r=>webBool(r[p.on])&&webStr(r[p.genre])===genre&&WEB_KINDS.includes(webStr(r[p.kind]))).map(r=>[String(Number(r[p.page])),webStr(r[p.kind])]));
@@ -46,9 +46,13 @@ function webCatalog(raw,genre,zipIds,hash){
  for(let i=1;i<raw.cards.length;i++){
    const r=raw.cards[i],key=webStr(r[c.key]),pid=webStr(r[c.pid]),kind=webStr(r[c.kind]);if(!key||!pid||!WEB_KINDS.includes(kind)||webStr(r[c.genre])!==genre||enabled.get(String(Number(r[c.page])))!==kind)continue;
    const placement=placements.get(pid);if(!placement||repeated.has(pid)||!webBool(placement[t.on])||webStr(placement[t.key])!==key){held++;continue;}
-   const name=webStr(r[c.name]),model=webStr(r[c.model]);if(!name||/【(?:照合待ち|未照合|要確認)】/.test(name)){held++;continue;}
+   const sourceName=webStr(r[c.name]),model=webStr(r[c.model]);if(!sourceName){held++;continue;}
+   const oldFlag=/【(?:照合待ち|未照合|要確認)】$/.test(sourceName);
+   const name=sourceName.replace(/【(?:照合待ち|未照合|要確認)】$/,'').trim();if(!name){held++;continue;}
+   const expectedPrefix=genre==='ポケモン'?'pokemon:':'onepiece:';
+   const linked=webStr(r[c.rushId]).startsWith(expectedPrefix)&&/^\d+$/.test(webStr(r[c.rushId]).slice(expectedPrefix.length))&&model&&webNorm(r[c.rushSpec]).includes(webNorm(model))&&/^(?:照合済み|前回取得価格（\d{4}-\d{2}-\d{2}）|当日価格確認済み)$/.test(webStr(r[c.rushStatus]));
    let val=webNum(r[c.adjusted]);if(val===null&&webStr(r[c.adjusted])==='')val=webNum(r[c.standard]);
-   const price=val!==null&&val>0?val:null;
+   const price=val!==null&&val>0&&(!oldFlag||linked)?val:null;
    const img=webImage(raw.formulas[i]&&raw.formulas[i][0],r[c.slot],r[c.common],placement[t.image],zipIds);
    const identity=[genre,kind,webNorm(name),webNorm(model)].join('|');
    if(!byKey.has(key))byKey.set(key,{key,name,model,kind,identity,prices:new Set(),images:[],conflict:false});
