@@ -405,13 +405,16 @@
         </div>
         
         <div class="filter-row-2">
-          <select id="sort">
+          <select id="typeFilter" aria-label="種類">
+            <option value="">種類：すべて</option>
+            <option value="psa10">PSA10</option>
+            <option value="single">シングル</option>
+            <option value="mikaifu">未開封</option>
+            <option value="box">BOX</option>
+          </select>
+          <select id="sort" aria-label="価格順">
             <option value="price_desc">高い順</option>
             <option value="price_asc">安い順</option>
-            <option value="type_psa10">PSA10</option>
-            <option value="type_mikaifu">未開封</option> 
-            <option value="type_sotai">シングル</option>
-            <option value="type_box">BOX</option>
           </select>
           <label id="showSoldOutLabel">
             <input type="checkbox" id="showSoldOut" checked> 買取終了
@@ -658,12 +661,56 @@
       <a class="footer-link" onclick="openInfo('privacy')">プライバシーポリシー</a>
     </div>
     <div class="copyright">© 2026 トレカフォース</div>
-    <div class="footer-version">v53.0</div>
+    <div class="footer-version">v54.0</div>
   </footer>
 
   <script>
     // ★API_URLは必ず「GASの新しいデプロイURL」に書き換えてください。
     const API = "https://script.google.com/macros/s/AKfycbzhBHdaKOuK69G_mhLuOoo3rS3HShuGY0vjevqj_swTEFclcEkvwF94GEnE8piI0Lv8/exec";
+    // New read-only store catalog. Set only after the dedicated deployment passes verification.
+    const NEW_BUYLIST_API = "";
+    const NEW_BUYLIST_GENRES = new Set(["ポケモン","ワンピース"]);
+    const WEB_IMAGE_CACHE = new Map();
+    const WEB_IMAGE_PENDING = new Set();
+    const webText = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+    const webKind = v => { const t=String(v??"").normalize("NFKC").toUpperCase(); return t==="素体"?"シングル":t; };
+    const webIdentity = v => [webKind(v.type),String(v.name??"").normalize("NFKC").replace(/\s+/g,"").toUpperCase(),String(v.modelNumber??"").normalize("NFKC").replace(/\s+/g,"").toUpperCase()].join("|");
+    const webUnknownQty = item => item.id?.startsWith("web-") && item.remaining === null;
+    const webSold = item => !webUnknownQty(item) && item.remaining <= 0;
+    function mergeStoreCatalog(legacy, fresh){
+      if(legacy.isOpen===false || fresh.isOpen===false)return {...legacy,isOpen:false,items:[]};
+      if(fresh.schema!=="tcgforce-web-v1"||fresh.isOpen!==true||!Array.isArray(fresh.items))throw new Error("新買取表を確認できません");
+      const seen=new Set(),items=[];
+      for(const x of fresh.items){
+        if(!/^web-[a-f0-9]{30}$/.test(x.id)||seen.has(x.id)||!["PSA10","シングル"].includes(x.type)||!(x.price==="ASK"||Number.isSafeInteger(x.price)&&x.price>0)||!(x.remaining===null||Number.isSafeInteger(x.remaining)&&x.remaining>=0))throw new Error("新買取表のデータ形式が不正です");
+        seen.add(x.id);items.push({...x});
+      }
+      const identities=new Set(items.map(webIdentity));
+      const bareIdentities=new Set(items.filter(x=>x.type==="シングル").map(x=>webIdentity({...x,type:"未開封"})));
+      const legacyRemaining=Array.isArray(legacy.items)?legacy.items.filter(x=>!["PSA10","シングル"].includes(webKind(x.type))&&!identities.has(webIdentity(x))&&!bareIdentities.has(webIdentity(x))):[];
+      return {...legacy,items:[...items,...legacyRemaining]};
+    }
+    async function loadWebImageBatch(items, genre){
+      if(!NEW_BUYLIST_API||!NEW_BUYLIST_GENRES.has(genre))return;
+      const keys=[...new Set(items.map(x=>x.imageKey).filter(x=>/^img-[a-f0-9]{30}$/.test(x||"")))];
+      function apply(key,url){
+        if(!url)return;
+        for(const x of items){if(x.imageKey===key)x.imageUrl=url;}
+        for(const node of document.querySelectorAll("img[data-web-image-key]")){if(node.dataset.webImageKey===key){node.src=url;node.style.display="inline-block";}}
+      }
+      for(const k of keys){if(WEB_IMAGE_CACHE.has(k))apply(k,WEB_IMAGE_CACHE.get(k));}
+      const pending=keys.filter(k=>!WEB_IMAGE_CACHE.has(k)&&!WEB_IMAGE_PENDING.has(k));
+      for(const k of pending)WEB_IMAGE_PENDING.add(k);
+      for(let start=0; start<pending.length; start+=12){
+        const group=pending.slice(start,start+12);
+        try{
+          const result=await fetch(NEW_BUYLIST_API+"?action=images&category="+encodeURIComponent(genre)+"&keys="+encodeURIComponent(group.join(",")),{cache:"no-store"});
+          if(!result.ok)throw Error("画像取得");
+          const data=await result.json();if(data.schema!=="tcgforce-web-v1"||data.isOpen!==true||!data.images)throw Error("画像取得");
+          for(const k of group){const url=data.images[k];if(typeof url==="string"&&url.length<900000&&/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(url)){WEB_IMAGE_CACHE.set(k,url);apply(k,url);}}
+        }catch(e){console.warn("買取表の画像を一部取得できませんでした");}finally{for(const k of group)WEB_IMAGE_PENDING.delete(k);}
+      }
+    }
     const BANNER_IMAGES = ["./banner1.png", "./banner2.png"];
     const CACHE_DURATION = 0; 
     
@@ -971,9 +1018,16 @@
       }
       el("grid").innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:40px;color:#aaa;">読み込み中...</div>';
       try {
-        const res = await fetch(`${API}?category=${sheetName}&t=${Date.now()}`);
-        const data = await res.json();
+        const res = await fetch(`${API}?category=${encodeURIComponent(sheetName)}&t=${Date.now()}`);
+        let data = await res.json();
         if(data.error) throw new Error(data.error);
+        if(NEW_BUYLIST_API && !isMailMode && NEW_BUYLIST_GENRES.has(sheetName) && data.isOpen!==false) {
+          const next=await fetch(NEW_BUYLIST_API+"?action=catalog&category="+encodeURIComponent(sheetName)+"&t="+Date.now(),{cache:"no-store"});
+          if(!next.ok)throw Error("新買取表の接続エラー");
+          const fresh=await next.json();
+          if(fresh.error)throw Error("新買取表の取得に失敗しました。再読み込みしてください。");
+          data=mergeStoreCatalog(data,fresh);
+        }
         ALL_DATA[sheetName] = data;
         sessionStorage.setItem(cacheKey, JSON.stringify({ timestamp: Date.now(), data: data }));
         updateDate(new Date()); render();
@@ -996,23 +1050,15 @@
          const searchTarget = (x.name + " " + x.modelNumber).toLowerCase();
          return !el("q").value || searchTarget.includes(el("q").value.toLowerCase()); 
       });
-      if(!el("showSoldOut").checked) items = items.filter(x => x.remaining > 0);
+      if(!el("showSoldOut").checked) items = items.filter(x => !webSold(x));
       
       const sort = el("sort").value;
       
-      // ▼種類の絞り込み（D列）
-      if (sort.startsWith("type_")) {
-        const targetType = sort.replace("type_", "");
-        items = items.filter(x => {
-          const typeStr = (x.type || "").toUpperCase();
-          if (targetType === "psa10") return typeStr === "PSA10";
-          if (targetType === "mikaifu") return typeStr === "未開封";
-          if (targetType === "sotai") return typeStr === "シングル" || typeStr === "素体";
-          if (targetType === "box") return typeStr === "BOX";
-          return true;
-        });
-      }
-
+      // 種類と価格順を別々に選択できる。
+      const selectedType=el("typeFilter").value;
+      const targetTypes={psa10:"PSA10",single:"シングル",mikaifu:"未開封",box:"BOX"};
+      if(selectedType)items=items.filter(x=>webKind(x.type)===targetTypes[selectedType]);
+      
       const typePrio = {"PSA10":1,"未開封":2,"素体":3,"シングル":3,"BOX":4};
       
       items.sort((a,b) => {
@@ -1032,11 +1078,12 @@
       const start = (CUR_PAGE-1)*ITEMS_per_PAGE;
       const pageItems = CURRENT_ITEMS.slice(start, start+ITEMS_per_PAGE);
       el("grid").innerHTML = pageItems.map((item, i) => {
-        const idx = start + i; const isSold = item.remaining <= 0;
-        const img = item.imageUrl ? `<img src="${item.imageUrl}" class="card-img" loading="lazy">` : `<div class="card-img no-img">No Image</div>`;
+        const idx = start + i; const isSold = webSold(item);
+        const keyAttribute = item.imageKey ? ` data-web-image-key="${webText(item.imageKey)}"` : "";
+        const img = item.imageUrl ? `<img src="${webText(item.imageUrl)}" class="card-img" loading="lazy"${keyAttribute}>` : item.imageKey ? `<img alt="画像読み込み中" class="card-img"${keyAttribute}>` : `<div class="card-img no-img">No Image</div>`;
         
         const displayType = item.type || "";
-        const typeBadge = displayType ? `<span class="type-label">${displayType}</span>` : "";
+        const typeBadge = displayType ? `<span class="type-label">${webText(displayType)}</span>` : "";
 
         let actions = ""; let overlay = "";
         if (isSold) overlay = `<div class="sold-out-overlay"><div class="sold-out-badge">買取終了</div></div>`;
@@ -1045,11 +1092,14 @@
             actions = `<div class="cart-actions"><div class="qty-group"><button class="qty-btn" onclick="event.stopPropagation();chQty('${key}', -1)">-</button><input class="qty-input" id="qty-${key}" value="1" readonly onclick="event.stopPropagation()"><button class="qty-btn" onclick="event.stopPropagation();chQty('${key}', 1, ${item.remaining})">+</button></div><button class="add-btn" onclick="event.stopPropagation();addCart('${key}', ${idx})">追加</button></div>`;
         }
         
-        const displayModel = item.modelNumber ? `<div class="card-model">${item.modelNumber}</div>` : "";
-        const displayName = item.name; 
+        const displayModel = item.modelNumber ? `<div class="card-model">${webText(item.modelNumber)}</div>` : "";
+        const displayName = webText(item.name);
+        const qtyLabel=webUnknownQty(item)?"枚数: 店頭確認":"残:"+webText(item.remaining); 
 
-        return `<div class="card ${isSold?'sold-out':''}" data-index="${idx}">${overlay}<div style="${isSold?'opacity:0.6':''}">${img}<div class="card-tags"></div><div class="card-body"><div class="card-header-row">${typeBadge}<span class="limit-badge">残:${item.remaining}</span></div>${displayModel}<div class="card-title">${displayName}</div><div class="card-footer"><div class="price-row"><span class="price-label">買取価格</span><span class="price-value">${yen(item.price)}</span></div>${actions}</div></div></div></div>`;
+        return `<div class="card ${isSold?'sold-out':''}" data-index="${idx}">${overlay}<div style="${isSold?'opacity:0.6':''}">${img}<div class="card-tags"></div><div class="card-body"><div class="card-header-row">${typeBadge}<span class="limit-badge">${qtyLabel}</span></div>${displayModel}<div class="card-title">${displayName}</div><div class="card-footer"><div class="price-row"><span class="price-label">買取価格</span><span class="price-value">${yen(item.price)}</span></div>${actions}</div></div></div></div>`;
       }).join("");
+      if(!pageItems.length)el("grid").innerHTML='<div style="grid-column:1/-1;text-align:center;padding:30px;color:#aaa;">該当する買取商品はありません</div>';
+      if(!isMailMode)loadWebImageBatch(pageItems,currentCategory);
       el("paginationCtrl").style.display = CURRENT_ITEMS.length > ITEMS_per_PAGE ? "flex" : "none";
       el("pageInfo").innerText = `${CUR_PAGE} / ${Math.ceil(CURRENT_ITEMS.length/ITEMS_per_PAGE)}`;
     }
@@ -1116,7 +1166,7 @@
        closeCart(); updateModeUI(); loadData(); 
     }
     document.querySelectorAll(".nav-item").forEach(t => { t.onclick = (e) => { document.querySelectorAll(".nav-item").forEach(x=>x.classList.remove("active")); e.target.classList.add("active"); currentCategory = e.target.dataset.cat; switchMode(); }; });
-    el("sort").onchange = render; el("showSoldOut").onchange = render; el("q").oninput = () => setTimeout(render, 300);
+    el("sort").onchange = render; el("typeFilter").onchange = render; el("showSoldOut").onchange = render; el("q").oninput = () => setTimeout(render, 300);
     el("prevBtn").onclick = () => { CUR_PAGE--; renderPage(); }; el("nextBtn").onclick = () => { CUR_PAGE++; renderPage(); };
     
     // ★完全版コンテンツデータ
@@ -1362,18 +1412,20 @@
     
     function openModal(item) { 
       currentModalItem = item; 
-      el("modalImg").style.display = item.imageUrl ? "inline-block" : "none"; 
-      if(item.imageUrl) el("modalImg").src = item.imageUrl; 
+      const modalImg=el("modalImg"); modalImg.style.display=item.imageUrl?"inline-block":"none";
+      delete modalImg.dataset.webImageKey;
+      if(item.imageKey)modalImg.dataset.webImageKey=item.imageKey;
+      if(item.imageUrl)modalImg.src=item.imageUrl;else{modalImg.removeAttribute("src");if(item.imageKey&&!isMailMode)loadWebImageBatch([item],currentCategory);} 
       
       const displayModel = item.modelNumber ? `【${item.modelNumber}】 ` : "";
       const displayName = item.name; 
       el("modalTitle").textContent = displayModel + displayName; 
       
       el("modalPrice").textContent = yen(item.price); 
-      el("modalLimit").textContent = "残り: " + item.remaining; 
+      el("modalLimit").textContent = webUnknownQty(item)?"買取枚数：店頭確認":"残り: "+item.remaining; 
       
       const displayType = item.type || ""; 
-      el("modalTags").innerHTML = displayType ? `<span class="type-label">${displayType}</span>` : ""; 
+      el("modalTags").innerHTML = displayType ? `<span class="type-label">${webText(displayType)}</span>` : ""; 
 
       if(isMailMode && item.remaining > 0) { 
         el("modalCartActions").style.display = "flex"; el("modalQtyInput").value = 1; 
